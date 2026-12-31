@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#0b0e14">
+  <title>Study — MST124 + M140</title>
+  <link rel="stylesheet" href="/src/styles.css?v=20261229a">
+  <link rel="modulepreload" href="/src/ink.js?v=20261229a">
+  <link rel="modulepreload" href="/src/books.js?v=20261229a">
+  <link rel="modulepreload" href="/src/bookview.js?v=20261229a">
+  <link rel="modulepreload" href="/src/notebooks.js?v=20261229a">
+  <link rel="modulepreload" href="/src/tutor.js?v=20261229a">
+  <link rel="modulepreload" href="/src/vendor/pdf.min.mjs">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/src/icon-180.png">
+  <link rel="icon" href="/src/icon-192.png" type="image/png">
+</head>
+<body>
+  <div class="app-shell">
+    <main class="wb" id="wb">
+      <!-- LEFT: the page you write on. Graph paper, zoomable, full height. -->
+      <section class="stage" id="stage" aria-label="Working page">
+        <div class="pad-bar">
+          <div id="notebook-bar"></div>
+          <span class="stage-badge" id="ink-badge" role="status" aria-live="polite"></span>
+          <div class="zoom-box" role="group" aria-label="Zoom">
+            <button type="button" id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-level" title="Tap to fit the page">Fit</button>
+            <button type="button" id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+            <button type="button" id="stage-full" title="Full screen writing pad">Full</button>
+          </div>
+          <button type="button" class="export-btn" id="export-btn" aria-expanded="false"
+                  aria-haspopup="menu" aria-controls="export-menu"
+                  title="Save or share this page">Export</button>
+          <div class="export-menu" id="export-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-export="share">Share… <small>Files, Mail, AirDrop</small></button>
+            <button type="button" role="menuitem" data-export="pdf">Save as PDF <small>A4</small></button>
+            <button type="button" role="menuitem" data-export="png">Save as PNG <small>image</small></button>
+            <button type="button" role="menuitem" data-export="copy">Copy image <small>clipboard</small></button>
+          </div>
+        </div>
+        <div id="ink-toolbar-row"></div>
+        <div class="ink-stage" id="ink-stage">
+          <canvas id="ink" aria-label="Apple Pencil working canvas"></canvas>
+        </div>
+      </section>
+
+      <!-- RIGHT: read the unit. One third of the width, collapsible. -->
+      <div class="splitter" id="splitter" role="separator" tabindex="0" aria-orientation="vertical"
+           aria-label="Drag to resize the panes; double-tap to reset" aria-valuemin="260" aria-valuemax="760"
+           title="Drag to resize — double-tap to reset"></div>
+      <aside class="rail" id="rail" aria-label="Unit book">
+        <div class="rail-bar">
+          <button type="button" class="rail-nav" id="prev-unit" title="Previous unit">‹</button>
+          <button type="button" class="rail-unit" id="unit-chip" aria-expanded="false" aria-controls="bp-drawer">—</button>
+          <button type="button" class="rail-nav" id="next-unit" title="Next unit">›</button>
+          <button type="button" class="rail-hide" id="rail-toggle" aria-expanded="true">Hide</button>
+        </div>
+        <div class="rail-book" id="book-pane"></div>
+      </aside>
+    </main>
+
+    <!-- Always available, even when the book rail is hidden, so it can be pulled back. -->
+    <button type="button" class="rail-handle" id="rail-handle" title="Show or hide the unit book">
+      <span id="rail-handle-label">Books</span>
+    </button>
+
+    <!-- The tutor is a bot you press, not a column that eats the page. -->
+    <button type="button" class="bot-fab" id="bot-fab" data-voice-state="idle"
+            aria-expanded="false" aria-controls="tutor-panel" aria-label="Maths tutor" title="Maths tutor">
+      <span class="bot-fab-dot" aria-hidden="true"></span>
+      <span class="bot-fab-pill" id="bot-fab-pill" aria-live="polite" hidden></span>
+    </button>
+    <section class="tutor-panel" id="tutor-panel" hidden aria-label="Maths tutor">
+      <div class="tutor-panel-bar">
+        <span class="tutor-panel-title">Maths tutor</span>
+        <span class="tutor-voice-pill" id="tutor-voice-pill" data-voice-state="idle" role="status" aria-live="polite" hidden></span>
+        <button type="button" id="tutor-half" title="Half page / full page">Half</button>
+        <button type="button" id="tutor-close" title="Close">Close</button>
+      </div>
+      <div id="tutor"></div>
+    </section>
+  </div>
+
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const els = {
+      inkBadge: $('ink-badge'),
+      inkStage: $('ink-stage'), inkCanvas: $('ink'),
+      rail: $('rail'), railToggle: $('rail-toggle'),
+      bookPane: $('book-pane'), unitChip: $('unit-chip'),
+      prevUnit: $('prev-unit'), nextUnit: $('next-unit'),
+      zoomOut: $('zoom-out'), zoomLevel: $('zoom-level'), zoomIn: $('zoom-in'),
+      botFab: $('bot-fab'), botFabPill: $('bot-fab-pill'),
+      tutorPanel: $('tutor-panel'), tutorVoicePill: $('tutor-voice-pill'),
+      tutorClose: $('tutor-close'), tutorHalf: $('tutor-half'),
+      tutor: $('tutor'),
+    };
+
+    const BUILD = '20261229a';   // bump with each deploy: modules are cached hard by Safari
+    const order = [];   // [{module, unit, name}] in teaching order
+    let pendingBookPickerToggle = false;
+    let unitInitialized = false;
+    const app = {
+      state: null,
+      active: { module: 'MST124', unit: 1, page: 1 },
+      drawing: false,
+      inkApi: null, bookApi: null, notebookApi: null, tutorApi: null,
+
+      setActiveUnit(module, unit, page = 1, source = 'shell', force = false) {
+        const nextModule = String(module);
+        const nextUnit = Number(unit);
+        const nextPage = Number(page);
+        if (!force && unitInitialized &&
+            this.active.module === nextModule &&
+            this.active.unit === nextUnit &&
+            this.active.page === nextPage) {
+          return;
+        }
+        unitInitialized = true;
+        this.active = { module: nextModule, unit: nextUnit, page: nextPage };
+        try { localStorage.setItem('studyapp.activeUnit', JSON.stringify(this.active)); } catch {}
+        saveSession(this.active);
+        renderUnitChrome();
+        window.dispatchEvent(new CustomEvent('study:unit-change', { detail: { ...this.active, source } }));
+        this.inkApi?.setPage?.(this.active.module, this.active.unit, this.active.page);
+      },
+      toPNG() { return this.inkApi?.toPNG ? this.inkApi.toPNG() : els.inkCanvas.toDataURL('image/png'); },
+      toTutorImage(maxDim, quality) { return this.inkApi?.toTutorImage ? this.inkApi.toTutorImage(maxDim, quality) : this.toPNG(); },
+      unitName(module, unit) { return this.state?.books?.[module]?.units?.[String(unit)]?.name || ''; },
+    };
+    window.StudyApp = app;
+
+    /* ---- where you left off: on the box, not just in this browser ------------------------ */
+    let sessionTimer = 0;
+    let lastSession = '';
+    let pendingSession = null;
+
+    function postSession(pos, useBeacon = false) {
+      const body = JSON.stringify(pos);
+      if (useBeacon && typeof navigator.sendBeacon === 'function') {
+        try {
+          if (navigator.sendBeacon('/api/session', new Blob([body], { type: 'application/json' }))) return;
+        } catch {}
+      }
+      fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        keepalive: useBeacon,
+      }).catch(() => {});
+    }
+
+    function flushSession(useBeacon = false) {
+      if (!pendingSession) return;
+      clearTimeout(sessionTimer);
+      sessionTimer = 0;
+      const pos = pendingSession;
+      pendingSession = null;
+      postSession(pos, useBeacon);
+    }
+
+    function saveSession(pos) {
+      const key = `${pos.module}:${pos.unit}:${pos.page}`;
+      if (key === lastSession) return;
+      lastSession = key;
+      pendingSession = { module: pos.module, unit: pos.unit, page: pos.page };
+      clearTimeout(sessionTimer);
+      sessionTimer = setTimeout(() => flushSession(false), 500);
+    }
+
+    window.addEventListener('pagehide', () => flushSession(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushSession(true);
+    });
+
+    async function readSession() {
+      try {
+        const r = await fetch('/api/session', { cache: 'no-store' });
+        if (!r.ok) return null;
+        const d = await r.json();
+        if (d && d.module && d.unit) {
+          return { module: d.module, unit: Number(d.unit), page: Number(d.page) || 1 };
+        }
+      } catch {}
+      return null;
+    }
+
+    /* ---- unit chrome: chip, info card, prev/next (page-turn) ---- */
+    function unitIndex() {
+      return order.findIndex((o) => o.module === app.active.module && String(o.unit) === String(app.active.unit));
+    }
+
+    function renderUnitChrome() {
+      const { module, unit, page } = app.active;
+      const name = app.unitName(module, unit);
+      const i = unitIndex();
+      els.prevUnit.disabled = i <= 0;
+      els.nextUnit.disabled = i < 0 || i >= order.length - 1;
+
+      const week = app.state?.week || {};
+      const thisWeekUnit = module === 'MST124' ? week.mst : week.m140;
+      const isThisWeek = String(thisWeekUnit) === String(unit);
+
+      // one label, one navigation: the rail's ‹ › turns units, and the chip names the one you are in
+      els.unitChip.textContent = `${module} U${unit}${name ? ' · ' + name : ''}`;
+      els.unitChip.title = `${module} U${unit}${name ? ' · ' + name : ''} — unit ${i + 1} of ${order.length}`;
+      els.unitChip.classList.toggle('is-week', isThisWeek);
+    }
+
+    function stepUnit(delta) {
+      const next = order[unitIndex() + delta];
+      if (next) app.setActiveUnit(next.module, next.unit, 1);
+    }
+    els.prevUnit.addEventListener('click', () => stepUnit(-1));
+    els.nextUnit.addEventListener('click', () => stepUnit(1));
+
+    /* ---- rail: hide/show from a handle that never disappears; drag the splitter to resize ---- */
+    const RAIL_KEY = 'study.railHidden';
+    const RAILW_KEY = 'study.railWidth';
+
+    function setRail(hidden) {
+      els.rail.classList.toggle('is-hidden', hidden);
+      $('wb').classList.toggle('book-hidden', hidden);
+      $('rail-handle').hidden = !hidden;
+      $('rail-handle').setAttribute('aria-expanded', String(!hidden));
+      els.railToggle.setAttribute('aria-expanded', String(!hidden));
+      $('rail-handle-label').textContent = hidden ? 'Books ›' : '‹ Books';
+      document.querySelector('.splitter').style.display = hidden ? 'none' : '';
+      try { localStorage.setItem(RAIL_KEY, hidden ? '1' : '0'); } catch {}
+    }
+    els.railToggle.addEventListener('click', () => { setRail(true); $('rail-handle').focus(); });
+    els.unitChip.addEventListener('click', () => {
+      els.unitChip.blur();
+      if (app.bookApi?.togglePicker) app.bookApi.togglePicker();
+      else pendingBookPickerToggle = !pendingBookPickerToggle;
+    });
+    $('rail-handle').addEventListener('click', () => { setRail(false); els.railToggle.focus(); });
+
+    // restore
+    try {
+      const savedW = Number(localStorage.getItem(RAILW_KEY));
+      if (savedW >= 260) document.documentElement.style.setProperty('--rail-w', `${savedW}px`);
+      if (localStorage.getItem(RAIL_KEY) === '1') setRail(true); else setRail(false);
+    } catch { setRail(false); }
+
+    (function splitterDrag() {
+      const sp = document.querySelector('.splitter');
+      const wb = $('wb');
+      let drag = null;
+      let pendingX = null;
+      let raf = 0;
+
+      const clamp = (px, maxW = wb.clientWidth) => Math.min(Math.max(px, 260), Math.min(760, maxW - 320));
+
+      function applyWidth(px) {
+        document.documentElement.style.setProperty('--rail-w', `${Math.round(px)}px`);
+      }
+
+      // one width update per animation frame using cached bounds from pointerdown
+      function flush() {
+        raf = 0;
+        if (pendingX == null || !drag) return;
+        const px = clamp(drag.wbRight - pendingX - 8, drag.wbWidth);
+        drag.lastPx = px;
+        applyWidth(px);
+        pendingX = null;
+      }
+
+      sp.addEventListener('pointerdown', (e) => {
+        const rect = wb.getBoundingClientRect();
+        drag = { id: e.pointerId, moved: false, wbRight: rect.right, wbWidth: rect.width, lastPx: null };
+        sp.classList.add('is-dragging');
+        try { sp.setPointerCapture(e.pointerId); } catch {}
+        document.body.style.cursor = 'col-resize';
+        e.preventDefault();
+      });
+
+      sp.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        drag.moved = true;
+        pendingX = e.clientX;
+        if (!raf) raf = requestAnimationFrame(flush);
+        e.preventDefault();
+      });
+
+      const stop = () => {
+        if (!drag) return;
+        if (raf) { cancelAnimationFrame(raf); raf = 0; }
+        flush();                       // apply the final position before we measure it
+        const moved = drag.moved;
+        const lastPx = drag.lastPx;
+        drag = null;
+        sp.classList.remove('is-dragging');
+        document.body.style.cursor = '';
+        if (moved) {
+          const finalW = lastPx != null ? Math.round(lastPx) : Math.round(els.rail.clientWidth);
+          try { localStorage.setItem(RAILW_KEY, String(finalW)); } catch {}
+        } else {
+          // a tap that never moved: reset to the default split
+          document.documentElement.style.removeProperty('--rail-w');
+          try { localStorage.removeItem(RAILW_KEY); } catch {}
+        }
+      };
+      sp.addEventListener('pointerup', stop);
+      sp.addEventListener('pointercancel', stop);
+
+      sp.addEventListener('keydown', (e) => {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        const width = clamp(els.rail.clientWidth + (e.key === 'ArrowLeft' ? 32 : -32));
+        applyWidth(width);
+        try { localStorage.setItem(RAILW_KEY, String(Math.round(width))); } catch {}
+      });
+    })();
+
+    /* ---- export: save or share this page ------------------------------------------------ */
+    (function exportMenu() {
+      const btn = $('export-btn');
+      const menu = $('export-menu');
+      let api = null;
+      let loading = null;
+      const loadExport = () => {
+        if (api) return Promise.resolve(api);
+        if (!loading) {
+          loading = import(`/src/export.js?v=${BUILD}`)
+            .then((m) => { api = m; return api; })
+            .catch(() => null);
+        }
+        return loading;
+      };
+
+      const items = () => [...menu.querySelectorAll('[role="menuitem"]')];
+      const close = (returnFocus = false) => {
+        menu.hidden = true;
+        btn.setAttribute('aria-expanded', 'false');
+        if (returnFocus) btn.focus();
+      };
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = menu.hidden;
+        menu.hidden = !open;
+        btn.setAttribute('aria-expanded', String(open));
+        if (open) { loadExport(); items()[0]?.focus(); }
+      });
+      menu.addEventListener('keydown', (e) => {
+        const list = items();
+        const idx = list.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); list[(idx + 1) % list.length]?.focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); list[(idx - 1 + list.length) % list.length]?.focus(); }
+        else if (e.key === 'Home') { e.preventDefault(); list[0]?.focus(); }
+        else if (e.key === 'End') { e.preventDefault(); list[list.length - 1]?.focus(); }
+      });
+      document.addEventListener('click', () => { if (!menu.hidden) close(); });
+
+      menu.addEventListener('click', async (e) => {
+        const choice = e.target.closest('[data-export]')?.dataset.export;
+        if (!choice) return;
+        close();
+        const a = app.active || { module: 'MST124', unit: 1, page: 1 };
+        const name = `${a.module}-U${a.unit}-p${a.page}`;
+        const toPNG = () => app.toPNG();
+        try {
+          const mod = await loadExport();
+          if (mod) {
+            if (choice === 'share') await mod.shareWork(toPNG, name, 'pdf');
+            else if (choice === 'pdf') await mod.savePdf(toPNG, name);
+            else if (choice === 'png') await mod.savePng(toPNG, name);
+            else if (choice === 'copy') await mod.copyWork(toPNG);
+          } else {
+            const png = toPNG();
+            const link = document.createElement('a');
+            link.href = png; link.download = `${name}.png`;
+            document.body.appendChild(link); link.click(); link.remove();
+          }
+        } catch (err) {
+          console.warn('export failed:', err?.message || err);
+        }
+      });
+    })();
+
+    /* ---- zoom ---- */
+    const showZoom = (z) => { els.zoomLevel.textContent = `${Math.round(z * 100)}%`; };
+    els.zoomOut.addEventListener('click', () => { const z = app.inkApi?.zoomBy?.(1 / 1.25); if (z) showZoom(z); });
+    els.zoomLevel.addEventListener('click', () => { const z = app.inkApi?.resetView?.(); if (z) showZoom(z); });
+    els.zoomIn.addEventListener('click', () => { const z = app.inkApi?.zoomBy?.(1.25); if (z) showZoom(z); });
+
+    // full screen the writing pad (iPad Safari supports element fullscreen on iPadOS 12+)
+    function setMax(on) {
+      const stage = $('stage');
+      stage.classList.toggle('is-max', on);
+      $('stage-full').textContent = on ? 'Exit' : 'Full';
+      $('stage-full').title = on ? 'Leave the full-screen pad' : 'Full screen writing pad';
+    }
+    $('stage-full').addEventListener('click', async () => {
+      const stage = $('stage');
+      if (stage.classList.contains('is-max')) { setMax(false); return; }
+      if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch {} return; }
+      try {
+        await stage.requestFullscreen();
+      } catch {
+        setMax(true);   // iPadOS refuses element fullscreen: fill the viewport in-place instead
+      }
+    });
+    document.addEventListener('fullscreenchange', () => {
+      $('stage-full').textContent = document.fullscreenElement ? 'Exit' : 'Full';
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('stage').classList.contains('is-max')) setMax(false);
+    });
+    document.addEventListener('study:zoom', (e) => { showZoom(e.detail.zoom); });
+    // The graph paper is drawn by ink.js on its own canvas, from the same page coordinates as the
+    // ink. It used to be four CSS gradient layers positioned from here, which drifted a couple of
+    // pixels per repetition at a fractional zoom and slid off the writing whenever pan !== 0.
+
+    /* ---- the bot ---- */
+    let tutorPromise = null;
+    function ensureTutor() {
+      if (app.tutorApi) return Promise.resolve(app.tutorApi);
+      if (!tutorPromise) {
+        tutorPromise = importMod('/src/tutor.js').then((tutorMod) => {
+          if (!app.tutorApi) {
+            app.tutorApi = mountSafely('/src/tutor.js', tutorMod, 'mountTutor', els.tutor, {
+              state: app.state,
+              getUnit: () => ({ ...app.active, name: app.unitName(app.active.module, app.active.unit) }),
+              toPNG: () => app.toPNG(),
+              toTutorImage: (maxDim, quality) => app.toTutorImage(maxDim, quality),
+              getReaderPage: () => app.bookApi?.pageInfo?.()?.page || window.__bv?.page || null,
+            });
+          }
+          return app.tutorApi;
+        });
+      }
+      return tutorPromise;
+    }
+
+    let panelOffset = { x: 0, y: 0 };
+    function resetPanelTransform() {
+      panelOffset = { x: 0, y: 0 };
+      els.tutorPanel.style.transform = '';
+    }
+
+    const VOICE_LABELS = {
+      listening: 'Listening',
+      thinking: 'Thinking',
+      speaking: 'Speaking',
+      sync: 'In Sync',
+      error: 'Mic off',
+    };
+    let voiceActive = false;
+
+    function applyVoiceState(detail = {}) {
+      const state = String(detail.state || 'idle');
+      const active = Boolean(detail.active) || (state !== 'idle' && state !== 'error');
+      const synced = Boolean(detail.synced);
+      const label = (detail.label && String(detail.label).trim())
+        || VOICE_LABELS[state]
+        || (synced && active ? 'In Sync' : '');
+      voiceActive = active;
+
+      els.botFab.dataset.voiceState = state;
+      els.botFab.classList.toggle('is-voice-active', active);
+      els.botFab.classList.toggle('is-voice-synced', synced);
+      els.botFab.setAttribute('aria-label', label ? `Maths tutor — ${label}` : 'Maths tutor');
+      els.botFab.title = label ? `Maths tutor (${label})` : 'Maths tutor';
+
+      const showPill = Boolean(label) && state !== 'idle';
+      if (els.botFabPill) {
+        els.botFabPill.textContent = showPill ? label : '';
+        els.botFabPill.hidden = !showPill;
+      }
+      if (els.tutorVoicePill) {
+        els.tutorVoicePill.dataset.voiceState = state;
+        els.tutorVoicePill.textContent = showPill ? label : '';
+        els.tutorVoicePill.hidden = !showPill;
+      }
+      if (els.tutorClose) {
+        els.tutorClose.textContent = active ? 'Hide' : 'Close';
+        els.tutorClose.title = active ? 'Hide panel (keeps voice sync active)' : 'Close';
+      }
+    }
+    window.addEventListener('study:voice-state', (e) => applyVoiceState(e.detail || {}));
+
+    async function openBot(open) {
+      if (!open) {
+        const keepVoice = Boolean(app.tutorApi?.isVoiceActive?.());
+        if (!keepVoice) {
+          app.tutorApi?.stopWatch?.();
+          app.tutorApi?.stopVoice?.();   // closing the panel stops non-sync audio cleanly
+        }
+        els.tutorPanel.hidden = true;
+        els.botFab.setAttribute('aria-expanded', 'false');
+        els.botFab.classList.remove('is-open');
+        return;
+      }
+      els.tutorPanel.hidden = false;
+      els.botFab.setAttribute('aria-expanded', 'true');
+      els.botFab.classList.add('is-open');
+      await ensureTutor();
+    }
+    els.botFab.addEventListener('click', () => {
+      openBot(els.tutorPanel.hidden);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !els.tutorPanel.hidden) {
+        openBot(false);
+        els.botFab.focus();
+      }
+    });
+
+    function getViewportSize() {
+      const vv = window.visualViewport;
+      return {
+        vw: Math.round(vv?.width || window.innerWidth),
+        vh: Math.round(vv?.height || window.innerHeight),
+      };
+    }
+
+    els.tutorClose.addEventListener('click', () => openBot(false));
+    els.tutorHalf.addEventListener('click', () => {
+      resetPanelTransform();
+      els.tutorPanel.classList.toggle('is-full');
+    });
+
+    /* drag the panel by its title bar — cached bounds + rAF + GPU translate3d */
+    (function dragPanel() {
+      const bar = els.tutorPanel.querySelector('.tutor-panel-bar');
+      let d = null;
+      let panelRaf = 0;
+      let px = 0;
+      let py = 0;
+      const flushPanel = () => {
+        panelRaf = 0;
+        if (!d || !d.moved) return;
+        const minVisible = 120;
+        const x = Math.min(Math.max(d.ox + (px - d.sx), minVisible - d.w), d.vw - minVisible);
+        const y = Math.min(Math.max(d.oy + (py - d.sy), 0), d.vh - 60);
+        panelOffset.x = Math.round(x - d.baseX);
+        panelOffset.y = Math.round(y - d.baseY);
+        els.tutorPanel.style.transform = `translate3d(${panelOffset.x}px, ${panelOffset.y}px, 0)`;
+      };
+      bar.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('button')) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const r = els.tutorPanel.getBoundingClientRect();
+        const { vw, vh } = getViewportSize();
+        d = {
+          id: e.pointerId,
+          sx: e.clientX,
+          sy: e.clientY,
+          ox: r.left,
+          oy: r.top,
+          baseX: r.left - panelOffset.x,
+          baseY: r.top - panelOffset.y,
+          w: r.width,
+          vw,
+          vh,
+          moved: false,
+        };
+        px = e.clientX;
+        py = e.clientY;
+        try { bar.setPointerCapture?.(e.pointerId); } catch {}
+        e.preventDefault();
+      });
+      bar.addEventListener('pointermove', (e) => {
+        if (!d || e.pointerId !== d.id) return;
+        px = e.clientX;
+        py = e.clientY;
+        if (!d.moved && Math.hypot(px - d.sx, py - d.sy) >= 8) {
+          d.moved = true;
+          els.tutorPanel.classList.add('is-dragging');
+        }
+        if (d.moved && !panelRaf) panelRaf = requestAnimationFrame(flushPanel);
+        e.preventDefault();
+      });
+      const stopPanel = () => {
+        if (!d) return;
+        if (panelRaf) { cancelAnimationFrame(panelRaf); panelRaf = 0; flushPanel(); }
+        const id = d.id;
+        d = null;
+        els.tutorPanel.classList.remove('is-dragging');
+        try { if (bar.hasPointerCapture?.(id)) bar.releasePointerCapture(id); } catch {}
+      };
+      bar.addEventListener('pointerup', stopPanel);
+      bar.addEventListener('pointercancel', stopPanel);
+    })();
+
+    /* ---- canvas & floating chrome sizing ---- */
+    // Targeted ResizeObserver on #ink-stage emits 'study:stage-resize' only when the stage box
+    // genuinely changes; native viewport resize re-clamps a dragged tutor panel if needed.
+    let stageW = 0;
+    let stageH = 0;
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (!rect) return;
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        if (w === stageW && h === stageH) return;
+        stageW = w;
+        stageH = h;
+        window.dispatchEvent(new CustomEvent('study:stage-resize', { detail: { width: w, height: h } }));
+      }).observe(els.inkStage);
+    }
+    let clampRaf = 0;
+    const scheduleClamp = () => {
+      if (clampRaf) return;
+      clampRaf = requestAnimationFrame(() => {
+        clampRaf = 0;
+        if (!els.tutorPanel.hidden && (panelOffset.x || panelOffset.y)) {
+          const { vw, vh } = getViewportSize();
+          const r = els.tutorPanel.getBoundingClientRect();
+          if (r.right < 80 || r.left > vw - 80 || r.top < 0 || r.top > vh - 60) {
+            resetPanelTransform();
+          }
+        }
+      });
+    };
+    window.addEventListener('resize', scheduleClamp, { passive: true });
+    window.visualViewport?.addEventListener?.('resize', scheduleClamp, { passive: true });
+
+    /* ---- iPad ergonomics (zero per-stroke DOM class toggling, zero non-passive touch listeners) ---- */
+    const activePointers = new Set();
+    const endStroke = (e) => {
+      if (e?.pointerId != null) activePointers.delete(e.pointerId);
+      if (activePointers.size === 0 && app.drawing) app.drawing = false;
+    };
+    els.inkCanvas.addEventListener('pointerdown', (e) => {
+      activePointers.add(e.pointerId);
+      app.drawing = true;
+    }, { passive: true });
+    window.addEventListener('pointerup', endStroke, { passive: true });
+    window.addEventListener('pointercancel', endStroke, { passive: true });
+
+    /* ---- module mounting ---- */
+    const importMod = (path) => import(`${path}?v=${BUILD}`).catch((err) => {
+      console.warn(`${path} not loaded:`, err?.message || err);
+      return null;
+    });
+
+    function mountSafely(path, mod, fn, ...args) {
+      try {
+        if (typeof mod?.[fn] === 'function') return mod[fn](...args);
+      } catch (err) { console.warn(`${path} not mounted:`, err?.message || err); }
+      return null;
+    }
+
+    async function boot() {
+      const [stateRes, inkMod, booksMod, notebooksMod] = await Promise.all([
+        fetch('/api/state', { cache: 'no-store' })
+          .then((res) => { if (!res.ok) throw new Error(`HTTP ${res.status}`); return res.json(); })
+          .catch((err) => { console.warn('state:', err?.message || err); return null; }),
+        importMod('/src/ink.js'),
+        importMod('/src/books.js'),
+        importMod('/src/notebooks.js'),
+      ]);
+
+      if (stateRes) {
+        app.state = stateRes;
+        for (const [mod, meta] of Object.entries(app.state.books || {})) {
+          for (const [unit, info] of Object.entries(meta.units || {})) {
+            order.push({ module: mod, unit, name: info.name || '' });
+          }
+        }
+
+        // No header any more: the week and the next deadline live in the book drawer (Books ▾)
+        const w = app.state.week || {};
+
+        let initial = { module: 'MST124', unit: w.mst ?? 1, page: 1 };
+        try {
+          const saved = JSON.parse(localStorage.getItem('studyapp.activeUnit') || 'null');
+          if (saved?.module && saved?.unit) initial = { ...initial, ...saved };
+        } catch {}
+        // the box's record beats this browser's: it survives a reinstall, a cache clear, and the
+        // other device — which is what "reopen where I was" has to mean
+        const sess = app.state.session;
+        let server = null;
+        if (sess != null) {
+          if (sess.module && sess.unit) {
+            server = { module: sess.module, unit: Number(sess.unit), page: Number(sess.page) || 1 };
+          }
+        } else {
+          server = await readSession();
+        }
+        if (server) {
+          initial = server;
+          lastSession = `${server.module}:${server.unit}:${server.page}`;
+        }
+        app.setActiveUnit(initial.module, initial.unit, initial.page || 1, 'shell', true);
+      } else {
+        renderUnitChrome();
+      }
+
+      app.inkApi = mountSafely('/src/ink.js', inkMod, 'mountInk', els.inkCanvas, {
+        module: app.active.module, unit: app.active.unit, page: app.active.page,
+        toolbarEl: $('ink-toolbar-row'),
+      });
+      showZoom(app.inkApi?.state?.zoom || 1);
+
+      app.bookApi = mountSafely('/src/books.js', booksMod, 'mountBooks', els.bookPane, app.state, {
+        session: app.state?.session,
+        onUnitChange: (mod, unit) => app.setActiveUnit(mod, unit, 1, 'books'),
+      });
+      if (pendingBookPickerToggle) {
+        pendingBookPickerToggle = false;
+        app.bookApi?.togglePicker();
+      }
+
+      // the notebook bar: the book you are actually writing in (one file per page, server-side)
+      app.notebookApi = mountSafely('/src/notebooks.js', notebooksMod, 'mountNotebooks', $('notebook-bar'), {
+        state: app.state,
+        initialNotebooks: app.state?.notebooks,
+        getActive: () => ({ ...app.active }),
+        open: (module, unit, page) => app.setActiveUnit(module, unit, page),
+      });
+
+      if ('requestIdleCallback' in window) {
+        requestIdleCallback(() => { ensureTutor(); }, { timeout: 2500 });
+      } else {
+        setTimeout(() => { ensureTutor(); }, 1200);
+      }
+    }
+
+    boot();
+    if ('serviceWorker' in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      let reloadingForUpdate = false;
+      let pendingReload = false;
+
+      const reloadForUpdate = () => {
+        if (reloadingForUpdate) return;
+        if (app.drawing || voiceActive) {
+          pendingReload = true;
+          return;
+        }
+        reloadingForUpdate = true;
+        window.location.reload();
+      };
+
+      const flushPendingReload = () => {
+        if (pendingReload && !app.drawing && !voiceActive) reloadForUpdate();
+      };
+      window.addEventListener('pointerup', flushPendingReload, { passive: true });
+      window.addEventListener('pointercancel', flushPendingReload, { passive: true });
+      window.addEventListener('study:voice-state', flushPendingReload);
+
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) reloadForUpdate();
+      });
+
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
+        .then((reg) => {
+          const activateWaiting = (w) => {
+            try { w?.postMessage?.({ type: 'SKIP_WAITING' }); } catch {}
+          };
+          if (reg.waiting) activateWaiting(reg.waiting);
+          reg.addEventListener('updatefound', () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                activateWaiting(installing);
+              }
+            });
+          });
+
+          let lastCheck = Date.now();
+          const checkUpdate = (force = false) => {
+            const now = Date.now();
+            if (!force && now - lastCheck < 60000) return;
+            lastCheck = now;
+            reg.update().catch(() => {});
+          };
+          checkUpdate(true);
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') checkUpdate(false);
+          });
+          window.addEventListener('pageshow', (e) => {
+            if (e.persisted) checkUpdate(true);
+          });
+        })
+        .catch(() => {});
+    }
+  </script>
+</body>
+</html>
